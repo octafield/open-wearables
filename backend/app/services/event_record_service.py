@@ -472,7 +472,26 @@ class EventRecordService(
 
             adj_in_bed = _adj_int("sleep_time_in_bed_minutes")
             new_in_bed = detail.sleep_time_in_bed_minutes or 0
-            merged_in_bed = adj_in_bed + new_in_bed
+            # Time in bed is a span, not a count: when the two windows overlap (a provider re-sends the same
+            # night under a new id, or a re-scored session), summing double-counts the shared period.  Take the
+            # union — sum minus the overlap — and never more than the merged window itself.
+            # Found 1 Nov 2026 on Oura: one night re-sent several times reached 123 434 min of time in bed.
+            merged_start_pre = min(adjacent.start_datetime, record.start_datetime)
+            merged_end_pre = max(adjacent.end_datetime, record.end_datetime)
+            overlap_minutes = max(
+                0,
+                int(
+                    (
+                        min(adjacent.end_datetime, record.end_datetime)
+                        - max(adjacent.start_datetime, record.start_datetime)
+                    ).total_seconds()
+                    // 60
+                ),
+            )
+            window_minutes = int((merged_end_pre - merged_start_pre).total_seconds() // 60)
+            merged_in_bed = max(0, adj_in_bed + new_in_bed - overlap_minutes)
+            if window_minutes > 0:
+                merged_in_bed = min(merged_in_bed, window_minutes)
 
             # Weighted efficiency: only include sessions that have a non-None score
             # so a missing score on one session does not dilute the merged average.

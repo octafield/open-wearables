@@ -1059,6 +1059,61 @@ class TestCreateOrMergeSleep:
         db.refresh(result)
         assert result.sleep_detail is not None
 
+    def test_resent_night_does_not_double_time_in_bed(self, db: Session) -> None:
+        """The same night re-sent under a new id (no external_id match) keeps one night's time in bed.
+
+        Seen on Oura, 1 Nov 2026: a 7 h 43 night re-sent several times reached 123 434 min in bed.
+        """
+        user = UserFactory()
+        data_source = DataSourceFactory(user=user)
+        existing = EventRecordFactory(
+            mapping=data_source,
+            category="sleep",
+            type_="sleep_session",
+            start_datetime=self._dt(20, 51),
+            end_datetime=self._dt(20, 51) + timedelta(hours=7, minutes=43),
+            duration_seconds=463 * 60,
+        )
+        SleepDetailsFactory(
+            event_record=existing,
+            sleep_deep_minutes=87,
+            sleep_light_minutes=232,
+            sleep_rem_minutes=110,
+            sleep_awake_minutes=33,
+            sleep_total_duration_minutes=429,
+            sleep_time_in_bed_minutes=463,
+        )
+        # identical window, new record id
+        record = self._record(data_source, existing.start_datetime, existing.end_datetime)
+        detail = self._detail(record.id, deep=87, light=232, rem=110, awake=33, in_bed=463)
+
+        result = event_record_service.create_or_merge_sleep(db, user.id, record, detail, self.THRESHOLD)
+        db.refresh(result)
+        assert result.sleep_detail is not None
+        assert result.sleep_detail.sleep_time_in_bed_minutes == 463
+
+    def test_partially_overlapping_sessions_union_time_in_bed(self, db: Session) -> None:
+        """Two overlapping sessions: time in bed is the union (sum minus overlap), never more than the window."""
+        user = UserFactory()
+        data_source = DataSourceFactory(user=user)
+        existing = EventRecordFactory(
+            mapping=data_source,
+            category="sleep",
+            type_="sleep_session",
+            start_datetime=self._dt(1, 0),
+            end_datetime=self._dt(6, 0),
+            duration_seconds=5 * 3600,
+        )
+        SleepDetailsFactory(event_record=existing, sleep_time_in_bed_minutes=300, sleep_total_duration_minutes=270)
+        # 4:00–8:00 overlaps 1:00–6:00 by 2 h → union 7 h = 420 min
+        record = self._record(data_source, self._dt(4, 0), self._dt(8, 0))
+        detail = self._detail(record.id, in_bed=240)
+
+        result = event_record_service.create_or_merge_sleep(db, user.id, record, detail, self.THRESHOLD)
+        db.refresh(result)
+        assert result.sleep_detail is not None
+        assert result.sleep_detail.sleep_time_in_bed_minutes == 420
+
     def test_merge_concatenates_sleep_stages(self, db: Session) -> None:
         """Sleep stages from both sessions are concatenated and sorted."""
         user = UserFactory()
